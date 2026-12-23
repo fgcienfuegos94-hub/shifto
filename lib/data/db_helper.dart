@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 typedef JsonMap = Map<String, dynamic>;
 typedef StringMap = Map<String, String>;
 typedef DayEntryMap = Map<String, DayEntry>;
+typedef DayEntryList = List<DayEntry>;
 typedef ShiftTypeList = List<ShiftType>;
 typedef ShiftTypeMap = Map<String, ShiftType>;
 typedef PartnerEntryMap = Map<String, PartnerDayEntry>;
@@ -50,12 +51,42 @@ class DayEntry {
   final String dateKey;
   final String? shiftCode;
   final String note;
+  final bool isHoliday;
+  final double extraHours;
+  final String swapPerson;
+  final int swapDir; // 1 = se lo hago yo (me debe 1), -1 = me lo hace (le debo 1), 0 = ninguno
 
   const DayEntry({
     required this.dateKey,
     this.shiftCode,
     this.note = '',
+    this.isHoliday = false,
+    this.extraHours = 0,
+    this.swapPerson = '',
+    this.swapDir = 0,
   });
+
+  bool get isEmptyEntry =>
+      shiftCode == null && !isHoliday && extraHours <= 0 && swapDir == 0;
+
+  DayEntry copyWith({
+    String? shiftCode,
+    bool clearShift = false,
+    bool? isHoliday,
+    double? extraHours,
+    String? swapPerson,
+    int? swapDir,
+  }) {
+    return DayEntry(
+      dateKey: dateKey,
+      shiftCode: clearShift ? null : (shiftCode ?? this.shiftCode),
+      note: note,
+      isHoliday: isHoliday ?? this.isHoliday,
+      extraHours: extraHours ?? this.extraHours,
+      swapPerson: swapPerson ?? this.swapPerson,
+      swapDir: swapDir ?? this.swapDir,
+    );
+  }
 }
 
 class DayNote {
@@ -102,27 +133,68 @@ class DbHelper {
   static final RegExp shiftCodeRegex = RegExp(r'^[A-Z0-9]{1,3}$');
   static const int maxNoteLength = 250;
 
+  /// Calcula los 10 festivos nacionales de España para cualquier año (100 % offline).
+  static List<String> spainNationalHolidays(int year) {
+    final a = year % 19;
+    final b = year ~/ 100;
+    final c = year % 100;
+    final d = b ~/ 4;
+    final e = b % 4;
+    final f = (b + 8) ~/ 25;
+    final g = (b - f + 1) ~/ 3;
+    final h = (19 * a + b - d - g + 15) % 30;
+    final i = c ~/ 4;
+    final k = c % 4;
+    final l = (32 + 2 * e + 2 * i - h - k) % 7;
+    final m = (a + 11 * h + 22 * l) ~/ 451;
+    final easterMonth = (h + l - 7 * m + 114) ~/ 31;
+    final easterDay = ((h + l - 7 * m + 114) % 31) + 1;
+    final goodFriday = DateTime(year, easterMonth, easterDay).subtract(const Duration(days: 2));
+
+    String fmt(int mo, int da) =>
+        '${year.toString().padLeft(4, '0')}-${mo.toString().padLeft(2, '0')}-${da.toString().padLeft(2, '0')}';
+
+    return [
+      fmt(1, 1),   // Año Nuevo
+      fmt(1, 6),   // Reyes
+      '${goodFriday.year.toString().padLeft(4, '0')}-${goodFriday.month.toString().padLeft(2, '0')}-${goodFriday.day.toString().padLeft(2, '0')}',
+      fmt(5, 1),   // Día del Trabajo
+      fmt(8, 15),  // Asunción
+      fmt(10, 12), // Fiesta Nacional
+      fmt(11, 1),  // Todos los Santos
+      fmt(12, 6),  // Constitución
+      fmt(12, 8),  // Inmaculada
+      fmt(12, 25), // Navidad
+    ];
+  }
+
   Future<Database> get database async {
     if (_db != null) return _db!;
     final dbPath = await getDatabasesPath();
     final path = join(dbPath, 'shifto_v1.db');
     _db = await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE day_entries (
             date_key TEXT PRIMARY KEY,
             shift_code TEXT,
-            note TEXT NOT NULL DEFAULT ''
+            note TEXT NOT NULL DEFAULT '',
+            is_holiday INTEGER NOT NULL DEFAULT 0,
+            extra_hours REAL NOT NULL DEFAULT 0,
+            swap_person TEXT NOT NULL DEFAULT '',
+            swap_dir INTEGER NOT NULL DEFAULT 0
           )
         ''');
         await _createV2Tables(db);
         await _upgradeToV3(db);
+        await _upgradeToV4(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createV2Tables(db);
         if (oldVersion < 3) await _upgradeToV3(db);
+        if (oldVersion < 4) await _upgradeToV4(db);
       },
     );
     return _db!;
@@ -204,12 +276,41 @@ class DbHelper {
     }
   }
 
+  Future<void> _upgradeToV4(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(day_entries)');
+    final names = cols.map((c) => c['name'].toString()).toSet();
+    if (!names.contains('is_holiday')) {
+      await db.execute('ALTER TABLE day_entries ADD COLUMN is_holiday INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!names.contains('extra_hours')) {
+      await db.execute('ALTER TABLE day_entries ADD COLUMN extra_hours REAL NOT NULL DEFAULT 0');
+    }
+    if (!names.contains('swap_person')) {
+      await db.execute("ALTER TABLE day_entries ADD COLUMN swap_person TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.contains('swap_dir')) {
+      await db.execute('ALTER TABLE day_entries ADD COLUMN swap_dir INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
   String _sanitize(String raw, int maxLen) {
     final cleaned = raw.replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '').trim();
     if (cleaned.length > maxLen) return cleaned.substring(0, maxLen);
     return cleaned;
   }
 
+  DayEntry _entryFromRow(Map<String, Object?> row) {
+    return DayEntry(
+      dateKey: row['date_key'] as String,
+      shiftCode: row['shift_code'] as String?,
+      isHoliday: ((row['is_holiday'] as int?) ?? 0) == 1,
+      extraHours: ((row['extra_hours'] as num?) ?? 0).toDouble(),
+      swapPerson: (row['swap_person'] as String?) ?? '',
+      swapDir: (row['swap_dir'] as int?) ?? 0,
+    );
+  }
+
+  // ---- TURNOS PERSONALIZABLES ----
   Future<ShiftTypeList> getShiftTypes() async {
     final db = await database;
     final rows = await db.query('shift_types', orderBy: 'sort_order ASC, code ASC');
@@ -260,16 +361,79 @@ class DbHelper {
     await db.delete('shift_types', where: 'code = ?', whereArgs: [code]);
   }
 
+  // ---- ENTRADAS DEL CALENDARIO (CON FESTIVOS, EXTRAS Y CAMBIOS) ----
   Future<DayEntryMap> getEntriesForYear(int year) async {
     final db = await database;
     final rows = await db.query('day_entries', where: 'date_key LIKE ?', whereArgs: ['$year-%']);
     final result = <String, DayEntry>{};
     for (final row in rows) {
-      final key = row['date_key'] as String;
-      final code = row['shift_code'] as String?;
-      if (code != null) result[key] = DayEntry(dateKey: key, shiftCode: code);
+      final entry = _entryFromRow(row);
+      if (!entry.isEmptyEntry) result[entry.dateKey] = entry;
     }
     return result;
+  }
+
+  Future<DayEntryMap> getEntriesInRange(String startKey, String endKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'day_entries',
+      where: 'date_key >= ? AND date_key <= ?',
+      whereArgs: [startKey, endKey],
+    );
+    final result = <String, DayEntry>{};
+    for (final row in rows) {
+      final entry = _entryFromRow(row);
+      if (!entry.isEmptyEntry) result[entry.dateKey] = entry;
+    }
+    return result;
+  }
+
+  Future<DayEntryList> getAllSwaps() async {
+    final db = await database;
+    final rows = await db.query(
+      'day_entries',
+      where: "swap_dir != 0 AND TRIM(swap_person) != ''",
+      orderBy: 'date_key DESC',
+      limit: 300,
+    );
+    return rows.map(_entryFromRow).toList();
+  }
+
+  Future<void> saveDayEntry(DayEntry entry) async {
+    if (!dateKeyRegex.hasMatch(entry.dateKey)) throw ArgumentError('Fecha inválida');
+    if (entry.shiftCode != null && !shiftCodeRegex.hasMatch(entry.shiftCode!)) {
+      throw ArgumentError('Turno inválido');
+    }
+    final cleanPerson = _sanitize(entry.swapPerson, 30);
+    final cleanDir = cleanPerson.isEmpty ? 0 : entry.swapDir.clamp(-1, 1);
+    final cleanExtras = entry.extraHours.clamp(0.0, 24.0);
+    final normalized = DayEntry(
+      dateKey: entry.dateKey,
+      shiftCode: entry.shiftCode,
+      isHoliday: entry.isHoliday,
+      extraHours: cleanExtras,
+      swapPerson: cleanDir == 0 ? '' : cleanPerson,
+      swapDir: cleanDir,
+    );
+
+    final db = await database;
+    if (normalized.isEmptyEntry) {
+      await db.delete('day_entries', where: 'date_key = ?', whereArgs: [normalized.dateKey]);
+      return;
+    }
+    await db.insert(
+      'day_entries',
+      {
+        'date_key': normalized.dateKey,
+        'shift_code': normalized.shiftCode,
+        'note': '',
+        'is_holiday': normalized.isHoliday ? 1 : 0,
+        'extra_hours': normalized.extraHours,
+        'swap_person': normalized.swapPerson,
+        'swap_dir': normalized.swapDir,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   Future<void> saveShiftForDay({required String dateKey, String? shiftCode}) async {
@@ -277,15 +441,39 @@ class DbHelper {
     if (shiftCode != null && !shiftCodeRegex.hasMatch(shiftCode)) throw ArgumentError('Turno inválido');
 
     final db = await database;
-    if (shiftCode == null) {
-      await db.delete('day_entries', where: 'date_key = ?', whereArgs: [dateKey]);
-      return;
-    }
-    await db.insert(
-      'day_entries',
-      {'date_key': dateKey, 'shift_code': shiftCode, 'note': ''},
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    final rows = await db.query('day_entries', where: 'date_key = ?', whereArgs: [dateKey], limit: 1);
+    final base = rows.isNotEmpty ? _entryFromRow(rows.first) : DayEntry(dateKey: dateKey);
+    await saveDayEntry(base.copyWith(shiftCode: shiftCode, clearShift: shiftCode == null));
+  }
+
+  Future<void> setHolidaysBatch(List<String> dateKeys, {bool isHoliday = true}) async {
+    if (dateKeys.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (final dk in dateKeys) {
+        if (!dateKeyRegex.hasMatch(dk)) continue;
+        final rows = await txn.query('day_entries', where: 'date_key = ?', whereArgs: [dk], limit: 1);
+        final base = rows.isNotEmpty ? _entryFromRow(rows.first) : DayEntry(dateKey: dk);
+        final next = base.copyWith(isHoliday: isHoliday);
+        if (next.isEmptyEntry) {
+          await txn.delete('day_entries', where: 'date_key = ?', whereArgs: [dk]);
+        } else {
+          await txn.insert(
+            'day_entries',
+            {
+              'date_key': next.dateKey,
+              'shift_code': next.shiftCode,
+              'note': '',
+              'is_holiday': next.isHoliday ? 1 : 0,
+              'extra_hours': next.extraHours,
+              'swap_person': next.swapPerson,
+              'swap_dir': next.swapDir,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      }
+    });
   }
 
   Future<void> applyPatternBatch({
@@ -295,26 +483,49 @@ class DbHelper {
   }) async {
     if (pattern.isEmpty || totalDays <= 0) return;
     final db = await database;
-    final batch = db.batch();
-    for (int i = 0; i < totalDays; i++) {
-      final d = DateTime(startDate.year, startDate.month, startDate.day + i);
-      final key =
-          '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-      final code = pattern[i % pattern.length];
-      if (code == null) {
-        batch.delete('day_entries', where: 'date_key = ?', whereArgs: [key]);
-      } else {
-        batch.insert(
-          'day_entries',
-          {'date_key': key, 'shift_code': code, 'note': ''},
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+    final endDate = DateTime(startDate.year, startDate.month, startDate.day + totalDays - 1);
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    await db.transaction((txn) async {
+      final existingRows = await txn.query(
+        'day_entries',
+        where: 'date_key >= ? AND date_key <= ?',
+        whereArgs: [fmt(startDate), fmt(endDate)],
+      );
+      final existing = <String, DayEntry>{
+        for (final r in existingRows) r['date_key'] as String: _entryFromRow(r),
+      };
+
+      final batch = txn.batch();
+      for (int i = 0; i < totalDays; i++) {
+        final d = DateTime(startDate.year, startDate.month, startDate.day + i);
+        final key = fmt(d);
+        final code = pattern[i % pattern.length];
+        final prev = existing[key] ?? DayEntry(dateKey: key);
+        final next = prev.copyWith(shiftCode: code, clearShift: code == null);
+        if (next.isEmptyEntry) {
+          batch.delete('day_entries', where: 'date_key = ?', whereArgs: [key]);
+        } else {
+          batch.insert(
+            'day_entries',
+            {
+              'date_key': next.dateKey,
+              'shift_code': next.shiftCode,
+              'note': '',
+              'is_holiday': next.isHoliday ? 1 : 0,
+              'extra_hours': next.extraHours,
+              'swap_person': next.swapPerson,
+              'swap_dir': next.swapDir,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
       }
-    }
-    await batch.commit(noResult: true);
+      await batch.commit(noResult: true);
+    });
   }
 
-  /// Aplica turnos y notas importados desde calendario del móvil o archivo .ics.
   Future<int> applyImportedBatch({
     required StringMap shiftsToWrite,
     required ImportedNoteList notesToWrite,
@@ -324,22 +535,29 @@ class DbHelper {
     int importedCount = 0;
 
     await db.transaction((txn) async {
-      final existingKeys = <String>{};
-      if (!overwriteExistingShifts) {
-        final rows = await txn.query('day_entries', columns: ['date_key'], where: 'shift_code IS NOT NULL');
-        for (final r in rows) {
-          existingKeys.add(r['date_key'] as String);
-        }
-      }
+      final allRows = await txn.query('day_entries');
+      final existingMap = <String, DayEntry>{
+        for (final r in allRows) r['date_key'] as String: _entryFromRow(r),
+      };
 
       for (final entry in shiftsToWrite.entries) {
         final dk = entry.key;
         final code = entry.value.trim().toUpperCase();
         if (!dateKeyRegex.hasMatch(dk) || !shiftCodeRegex.hasMatch(code)) continue;
-        if (!overwriteExistingShifts && existingKeys.contains(dk)) continue;
+        final prev = existingMap[dk];
+        if (!overwriteExistingShifts && prev?.shiftCode != null) continue;
+        final next = (prev ?? DayEntry(dateKey: dk)).copyWith(shiftCode: code);
         await txn.insert(
           'day_entries',
-          {'date_key': dk, 'shift_code': code, 'note': ''},
+          {
+            'date_key': next.dateKey,
+            'shift_code': next.shiftCode,
+            'note': '',
+            'is_holiday': next.isHoliday ? 1 : 0,
+            'extra_hours': next.extraHours,
+            'swap_person': next.swapPerson,
+            'swap_dir': next.swapDir,
+          },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
         importedCount++;
@@ -373,6 +591,7 @@ class DbHelper {
     return importedCount;
   }
 
+  // ---- MÚLTIPLES NOTAS POR DÍA ----
   Future<DayNoteMap> getNotesForYear(int year) async {
     final db = await database;
     final rows = await db.query(
@@ -393,6 +612,50 @@ class DbHelper {
       result.putIfAbsent(key, () => <DayNote>[]).add(note);
     }
     return result;
+  }
+
+  Future<DayNoteList> getNotesInRange(
+    String startKey,
+    String endKey, {
+    bool descending = false,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      'day_notes',
+      where: 'date_key >= ? AND date_key <= ?',
+      whereArgs: [startKey, endKey],
+      orderBy: descending ? 'date_key DESC, id DESC' : 'date_key ASC, id ASC',
+      limit: 150,
+    );
+    return rows
+        .map((r) => DayNote(
+              id: r['id'] as int,
+              dateKey: r['date_key'] as String,
+              text: r['text'] as String,
+              isDone: ((r['is_done'] as int?) ?? 0) == 1,
+            ))
+        .toList();
+  }
+
+  Future<DayNoteList> searchNotes(String query) async {
+    final clean = query.trim().toLowerCase();
+    if (clean.isEmpty) return <DayNote>[];
+    final db = await database;
+    final rows = await db.query(
+      'day_notes',
+      where: 'LOWER(text) LIKE ?',
+      whereArgs: ['%$clean%'],
+      orderBy: 'date_key DESC, id DESC',
+      limit: 100,
+    );
+    return rows
+        .map((r) => DayNote(
+              id: r['id'] as int,
+              dateKey: r['date_key'] as String,
+              text: r['text'] as String,
+              isDone: ((r['is_done'] as int?) ?? 0) == 1,
+            ))
+        .toList();
   }
 
   Future<DayNote?> addNote({required String dateKey, required String text}) async {
@@ -419,9 +682,30 @@ class DbHelper {
     await db.delete('day_notes', where: 'id = ?', whereArgs: [id]);
   }
 
+  // ---- MODO PAREJA ----
   Future<PartnerEntryMap> getPartnerEntriesForYear(int year) async {
     final db = await database;
     final rows = await db.query('partner_entries', where: 'date_key LIKE ?', whereArgs: ['$year-%']);
+    final result = <String, PartnerDayEntry>{};
+    for (final row in rows) {
+      final key = row['date_key'] as String;
+      result[key] = PartnerDayEntry(
+        dateKey: key,
+        shiftCode: row['shift_code'] as String,
+        colorValue: row['color_value'] as int,
+        label: (row['label'] as String?) ?? '',
+      );
+    }
+    return result;
+  }
+
+  Future<PartnerEntryMap> getPartnerEntriesInRange(String startKey, String endKey) async {
+    final db = await database;
+    final rows = await db.query(
+      'partner_entries',
+      where: 'date_key >= ? AND date_key <= ?',
+      whereArgs: [startKey, endKey],
+    );
     final result = <String, PartnerDayEntry>{};
     for (final row in rows) {
       final key = row['date_key'] as String;
@@ -461,16 +745,31 @@ class DbHelper {
     await db.delete('partner_entries');
   }
 
+  // ---- COPIA DE SEGURIDAD COMPLETA LOCAL ----
   Future<JsonMap> exportFullBackup() async {
     final db = await database;
     final shifts = await db.query('shift_types', orderBy: 'sort_order ASC');
-    final entries = await db.query('day_entries', where: 'shift_code IS NOT NULL');
+    final entries = await db.query('day_entries');
     final notes = await db.query('day_notes', orderBy: 'id ASC');
+    final outEntries = [];
+    for (final r in entries) {
+      final e = _entryFromRow(r);
+      if (e.isEmptyEntry) continue;
+      final item = <String, dynamic>{'d': e.dateKey};
+      if (e.shiftCode != null) item['c'] = e.shiftCode;
+      if (e.isHoliday) item['h'] = 1;
+      if (e.extraHours > 0) item['xh'] = e.extraHours;
+      if (e.swapDir != 0 && e.swapPerson.isNotEmpty) {
+        item['sp'] = e.swapPerson;
+        item['sd'] = e.swapDir;
+      }
+      outEntries.add(item);
+    }
     return {
       'v': 1,
       'exportedAt': DateTime.now().millisecondsSinceEpoch,
       'shifts': shifts,
-      'entries': entries.map((e) => {'d': e['date_key'], 'c': e['shift_code']}).toList(),
+      'entries': outEntries,
       'notes': notes.map((n) => {'d': n['date_key'], 't': n['text'], 'ok': n['is_done']}).toList(),
     };
   }
@@ -514,11 +813,25 @@ class DbHelper {
           if (count >= 4000) break;
           if (e is! Map) continue;
           final dk = (e['d'] ?? '').toString();
-          final code = (e['c'] ?? '').toString().toUpperCase();
-          if (!dateKeyRegex.hasMatch(dk) || !shiftCodeRegex.hasMatch(code)) continue;
+          if (!dateKeyRegex.hasMatch(dk)) continue;
+          final rawCode = (e['c'] ?? '').toString().trim().toUpperCase();
+          final String? code = shiftCodeRegex.hasMatch(rawCode) ? rawCode : null;
+          final isHol = e['h'] == 1 || e['h'] == true ? 1 : 0;
+          final xh = (e['xh'] is num ? (e['xh'] as num).toDouble() : 0.0).clamp(0.0, 24.0);
+          final sp = _sanitize((e['sp'] ?? '').toString(), 30);
+          final sd = sp.isEmpty ? 0 : (e['sd'] is int ? (e['sd'] as int).clamp(-1, 1) : 0);
+          if (code == null && isHol == 0 && xh <= 0 && sd == 0) continue;
           await txn.insert(
             'day_entries',
-            {'date_key': dk, 'shift_code': code, 'note': ''},
+            {
+              'date_key': dk,
+              'shift_code': code,
+              'note': '',
+              'is_holiday': isHol,
+              'extra_hours': xh,
+              'swap_person': sd == 0 ? '' : sp,
+              'swap_dir': sd,
+            },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
           count++;

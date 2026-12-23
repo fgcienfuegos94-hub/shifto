@@ -1037,6 +1037,31 @@ class QrScannerPage extends StatefulWidget {
 
 class _QrScannerPageState extends State<QrScannerPage> {
   bool _handled = false;
+  bool _torchOn = false;
+  late final MobileScannerController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = MobileScannerController(
+      detectionSpeed: DetectionSpeed.noDuplicates,
+      facing: CameraFacing.back,
+      formats: const [BarcodeFormat.qrCode],
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _retryCamera() async {
+    try {
+      await _controller.stop();
+    } catch (_) {}
+    await _controller.start();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1046,8 +1071,49 @@ class _QrScannerPageState extends State<QrScannerPage> {
         backgroundColor: Colors.black,
         foregroundColor: Colors.white,
         title: const Text('Escanear QR Shifto'),
+        actions: [
+          IconButton(
+            icon: Icon(_torchOn ? Icons.flash_on : Icons.flash_off),
+            onPressed: () async {
+              await _controller.toggleTorch();
+              if (mounted) setState(() => _torchOn = !_torchOn);
+            },
+          ),
+        ],
       ),
       body: MobileScanner(
+        controller: _controller,
+        errorBuilder: (context, error) {
+          final detail = error.errorDetails?.message ?? error.errorCode.name;
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.videocam_off_outlined, color: Color(0xFFE5A93B), size: 48),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'No se pudo abrir la cámara',
+                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    detail,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: _retryCamera,
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Reintentar'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
         onDetect: (BarcodeCapture capture) {
           if (_handled) return;
           for (final barcode in capture.barcodes) {

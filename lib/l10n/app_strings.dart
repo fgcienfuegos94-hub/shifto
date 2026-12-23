@@ -13,7 +13,8 @@ class AppStrings {
   String _t(Map<String, String> map) => map[lang] ?? map['en']!;
 
   String get tabMonth => _t({'es': 'Mes', 'en': 'Month', 'fr': 'Mois', 'de': 'Monat', 'it': 'Mese', 'pt': 'Mês'});
-  String get tabAnnual => _t({'es': 'Anual', 'en': 'Annual', 'fr': 'Annuel', 'de': 'Jahr', 'it': 'Annuale', 'pt': 'Anual'});
+  String get tabYear => _t({'es': 'Año', 'en': 'Year', 'fr': 'Année', 'de': 'Jahr', 'it': 'Anno', 'pt': 'Ano'});
+  String get tabSummary => _t({'es': 'Resumen', 'en': 'Summary', 'fr': 'Bilan', 'de': 'Statistik', 'it': 'Riepilogo', 'pt': 'Resumo'});
   String get tabSettings => _t({'es': 'Ajustes', 'en': 'Settings', 'fr': 'Réglages', 'de': 'Optionen', 'it': 'Opzioni', 'pt': 'Ajustes'});
 
   String get paintMode => _t({'es': 'Pintar', 'en': 'Paint', 'fr': 'Peindre', 'de': 'Malen', 'it': 'Dipingi', 'pt': 'Pintar'});
@@ -35,12 +36,12 @@ class AppStrings {
   String get daysLabel => _t({'es': 'días', 'en': 'days', 'fr': 'jours', 'de': 'Tage', 'it': 'giorni', 'pt': 'dias'});
   String get hoursLabel => _t({'es': 'h', 'en': 'h', 'fr': 'h', 'de': 'Std.', 'it': 'h', 'pt': 'h'});
   String get annualTotalTitle => _t({
-        'es': 'Resumen anual',
-        'en': 'Annual summary',
-        'fr': 'Bilan annuel',
-        'de': 'Jahresübersicht',
-        'it': 'Riepilogo annuale',
-        'pt': 'Resumo anual',
+        'es': 'Estadística anual',
+        'en': 'Annual statistics',
+        'fr': 'Statistiques annuelles',
+        'de': 'Jahresstatistik',
+        'it': 'Statistica annuale',
+        'pt': 'Estatística anual',
       });
 
   String get appearance => _t({'es': 'Estilos visuales (6 diseños)', 'en': 'Visual styles (6 designs)', 'fr': 'Styles visuels (6)', 'de': 'Design-Stile (6)', 'it': 'Stili visivi (6)', 'pt': 'Estilos visuais (6)'});
