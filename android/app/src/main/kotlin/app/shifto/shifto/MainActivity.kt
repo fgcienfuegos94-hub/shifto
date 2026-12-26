@@ -5,14 +5,18 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.provider.OpenableColumns
 import com.google.android.gms.wearable.PutDataMapRequest
 import com.google.android.gms.wearable.Wearable
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -21,6 +25,66 @@ class MainActivity : FlutterActivity() {
     private val CHANNEL = "app.shifto/native"
     private val REQ_READ_CALENDAR = 4012
     private var pendingCalendarResult: MethodChannel.Result? = null
+    private var nativeChannel: MethodChannel? = null
+    private var pendingFilePayload: Map<String, String>? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (uri == null) return
+        try {
+            var displayName = "archivo.shifto"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val n = c.getString(0)
+                    if (!n.isNullOrBlank()) displayName = n.take(80)
+                }
+            }
+            val baos = ByteArrayOutputStream()
+            contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(8192)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > 600000) return
+                    baos.write(buf, 0, read)
+                }
+            }
+            val text = baos.toString("UTF-8").trim()
+            if (!text.startsWith("SHIFTO1:") && !text.startsWith("SHIFTOBK1:")) return
+            val payload = mapOf("name" to displayName, "content" to text)
+            val ch = nativeChannel
+            if (ch != null) {
+                runOnUiThread { ch.invokeMethod("onIncomingFile", payload) }
+            } else {
+                pendingFilePayload = payload
+            }
+        } catch (_: Exception) {}
+    }
 
     private fun hasCalendarPermission(): Boolean {
         return Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
@@ -50,14 +114,7 @@ class MainActivity : FlutterActivity() {
                     val name = c.getString(1)?.trim()?.take(60) ?: "Calendario"
                     val account = c.getString(2)?.trim()?.take(60) ?: ""
                     val color = c.getInt(3)
-                    list.add(
-                        mapOf(
-                            "id" to id,
-                            "name" to name,
-                            "account" to account,
-                            "color" to color
-                        )
-                    )
+                    list.add(mapOf("id" to id, "name" to name, "account" to account, "color" to color))
                 }
             }
         } catch (_: Exception) {}
@@ -169,7 +226,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
+        nativeChannel = ch
+        ch.setMethodCallHandler { call, result ->
             when (call.method) {
                 "syncData" -> {
                     val payload = call.argument<String>("payload") ?: "{}"
@@ -204,6 +263,11 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         result.success(false)
                     }
+                }
+                "consumePendingFile" -> {
+                    val p = pendingFilePayload
+                    pendingFilePayload = null
+                    result.success(p)
                 }
                 "listDeviceCalendars" -> {
                     if (hasCalendarPermission()) {
