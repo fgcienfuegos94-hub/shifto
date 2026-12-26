@@ -26,7 +26,7 @@ class BackupCodec {
   static JsonMap decode(String raw) {
     final trimmed = raw.trim();
     if (!trimmed.startsWith(prefix)) {
-      throw const FormatException('No es un archivo de copia .shiftobackup válido');
+      throw const FormatException('No es un archivo de copia .shiftobck válido');
     }
     if (trimmed.length > maxEncodedChars) {
       throw const FormatException('Archivo de copia demasiado grande');

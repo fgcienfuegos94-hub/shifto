@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'calendar_importer.dart';
@@ -20,11 +19,46 @@ class DeviceCalendarInfo {
   });
 }
 
+class IncomingFilePayload {
+  final String name;
+  final String content;
+
+  const IncomingFilePayload({required this.name, required this.content});
+}
+
 class NativeSync {
   static const MethodChannel _ch = MethodChannel('app.shifto/native');
 
+  static void listenIncomingFiles(void Function(IncomingFilePayload file) onFile) {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'onIncomingFile' && call.arguments is Map) {
+        final m = call.arguments as Map;
+        final name = (m['name'] ?? 'archivo.shifto').toString();
+        final content = (m['content'] ?? '').toString();
+        if (content.isNotEmpty) {
+          onFile(IncomingFilePayload(name: name, content: content));
+        }
+      }
+    });
+  }
+
+  static Future<IncomingFilePayload?> consumePendingFile() async {
+    try {
+      final res = await _ch.invokeMethod('consumePendingFile');
+      if (res is Map) {
+        final name = (res['name'] ?? 'archivo.shifto').toString();
+        final content = (res['content'] ?? '').toString();
+        if (content.isNotEmpty) {
+          return IncomingFilePayload(name: name, content: content);
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static Future<void> push({
     required bool isDark,
+    required bool isPro,
     required bool partnerMode,
     required String partnerName,
     required ShiftTypeList shifts,
@@ -66,6 +100,7 @@ class NativeSync {
     final payload = jsonEncode({
       'updatedAt': DateTime.now().millisecondsSinceEpoch,
       'isDark': isDark,
+      'isPro': isPro,
       'partnerMode': partnerMode && partnerEntries.isNotEmpty,
       'partnerName': partnerName,
       'shifts': shiftJson,

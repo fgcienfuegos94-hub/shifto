@@ -29,6 +29,7 @@ class ShiftType {
   final int sortOrder;
   final int? alarmHour;
   final int? alarmMinute;
+  final int annualQuota;
 
   const ShiftType({
     required this.code,
@@ -39,6 +40,7 @@ class ShiftType {
     this.sortOrder = 0,
     this.alarmHour,
     this.alarmMinute,
+    this.annualQuota = 0,
   });
 
   String? get alarmLabel {
@@ -174,7 +176,7 @@ class DbHelper {
     final path = join(dbPath, 'shifto_v1.db');
     _db = await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE day_entries (
@@ -190,11 +192,13 @@ class DbHelper {
         await _createV2Tables(db);
         await _upgradeToV3(db);
         await _upgradeToV4(db);
+        await _upgradeToV5(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createV2Tables(db);
         if (oldVersion < 3) await _upgradeToV3(db);
         if (oldVersion < 4) await _upgradeToV4(db);
+        if (oldVersion < 5) await _upgradeToV5(db);
       },
     );
     return _db!;
@@ -210,7 +214,8 @@ class DbHelper {
         schedule TEXT NOT NULL DEFAULT '',
         sort_order INTEGER NOT NULL DEFAULT 0,
         alarm_hour INTEGER,
-        alarm_minute INTEGER
+        alarm_minute INTEGER,
+        annual_quota INTEGER NOT NULL DEFAULT 0
       )
     ''');
     await db.execute('''
@@ -233,6 +238,7 @@ class DbHelper {
           'sort_order': s.sortOrder,
           'alarm_hour': s.alarmHour,
           'alarm_minute': s.alarmMinute,
+          'annual_quota': s.annualQuota,
         });
       }
     }
@@ -324,6 +330,7 @@ class DbHelper {
               sortOrder: (r['sort_order'] as int?) ?? 0,
               alarmHour: r['alarm_hour'] as int?,
               alarmMinute: r['alarm_minute'] as int?,
+              annualQuota: (r['annual_quota'] as int?) ?? 0,
             ))
         .toList();
   }
@@ -350,6 +357,7 @@ class DbHelper {
           'sort_order': shift.sortOrder,
           'alarm_hour': shift.alarmHour?.clamp(0, 23),
           'alarm_minute': shift.alarmMinute?.clamp(0, 59),
+          'annual_quota': shift.annualQuota.clamp(0, 366),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
@@ -799,6 +807,7 @@ class DbHelper {
               'sort_order': s['sort_order'] is int ? s['sort_order'] as int : idx,
               'alarm_hour': s['alarm_hour'] is int ? (s['alarm_hour'] as int).clamp(0, 23) : null,
               'alarm_minute': s['alarm_minute'] is int ? (s['alarm_minute'] as int).clamp(0, 59) : null,
+              'annual_quota': s['annual_quota'] is int ? (s['annual_quota'] as int).clamp(0, 366) : 0,
             },
             conflictAlgorithm: ConflictAlgorithm.replace,
           );
@@ -853,6 +862,71 @@ class DbHelper {
           count++;
         }
       }
+    });
+  }
+
+  Future<void> _upgradeToV5(Database db) async {
+    final cols = await db.rawQuery('PRAGMA table_info(shift_types)');
+    final names = cols.map((c) => c['name'].toString()).toSet();
+    if (!names.contains('annual_quota')) {
+      await db.execute('ALTER TABLE shift_types ADD COLUMN annual_quota INTEGER NOT NULL DEFAULT 0');
+    }
+  }
+
+  Future<void> clearShiftsInRange({
+    required DateTime startDate,
+    required int totalDays,
+  }) async {
+    if (totalDays <= 0) return;
+    await applyPatternBatch(startDate: startDate, pattern: const [null], totalDays: totalDays);
+  }
+
+  Future<void> restoreShiftSnapshot({
+    required DateTime startDate,
+    required int totalDays,
+    required DayEntryMap snapshot,
+  }) async {
+    if (totalDays <= 0) return;
+    final db = await database;
+    final endDate = DateTime(startDate.year, startDate.month, startDate.day + totalDays - 1);
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    await db.transaction((txn) async {
+      final currentRows = await txn.query(
+        'day_entries',
+        where: 'date_key >= ? AND date_key <= ?',
+        whereArgs: [fmt(startDate), fmt(endDate)],
+      );
+      final current = <String, DayEntry>{
+        for (final r in currentRows) r['date_key'] as String: _entryFromRow(r),
+      };
+      final batch = txn.batch();
+      for (int i = 0; i < totalDays; i++) {
+        final d = DateTime(startDate.year, startDate.month, startDate.day + i);
+        final key = fmt(d);
+        final prevCode = snapshot[key]?.shiftCode;
+        final cur = current[key] ?? DayEntry(dateKey: key);
+        final next = cur.copyWith(shiftCode: prevCode, clearShift: prevCode == null);
+        if (next.isEmptyEntry) {
+          batch.delete('day_entries', where: 'date_key = ?', whereArgs: [key]);
+        } else {
+          batch.insert(
+            'day_entries',
+            {
+              'date_key': next.dateKey,
+              'shift_code': next.shiftCode,
+              'note': '',
+              'is_holiday': next.isHoliday ? 1 : 0,
+              'extra_hours': next.extraHours,
+              'swap_person': next.swapPerson,
+              'swap_dir': next.swapDir,
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+      }
+      await batch.commit(noResult: true);
     });
   }
 }

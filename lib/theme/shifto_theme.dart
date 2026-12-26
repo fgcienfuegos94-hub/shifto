@@ -24,7 +24,6 @@ class ShiftoPalette {
   final String name;
   final String subtitle;
   final bool isProOnly;
-  final bool forceDark;
   final Color bg;
   final Color surface;
   final Color ink;
@@ -44,7 +43,6 @@ class ShiftoPalette {
     required this.name,
     required this.subtitle,
     required this.isProOnly,
-    this.forceDark = false,
     required this.bg,
     required this.surface,
     required this.ink,
@@ -63,21 +61,20 @@ class ShiftoPalette {
 
   bool get isNeon => cellVisual == CellVisualMode.neonGlow;
 
-  /// En el estilo Neón transforma cualquier color de turno en su versión eléctrica.
-  Color shiftColor(Color base, {String? code}) {
+  /// En estilo Neón mantiene el tono propio de cada turno potenciado a color eléctrico.
+  Color shiftColor(Color base, {required bool isDark}) {
     if (!isNeon) return base;
-    switch (code?.toUpperCase()) {
-      case 'M':
-        return const Color(0xFF00F0FF); // Cian eléctrico
-      case 'T':
-        return const Color(0xFFFF2E93); // Magenta neón
-      case 'N':
-        return const Color(0xFFB84DFF); // Violeta neón
-      case 'V':
-        return const Color(0xFF39FF14); // Verde lima neón
-      default:
-        final hsl = HSLColor.fromColor(base);
-        return hsl.withSaturation(1.0).withLightness(0.58).toColor();
+    final hsl = HSLColor.fromColor(base);
+    if (isDark) {
+      return hsl
+          .withSaturation(1.0)
+          .withLightness(hsl.lightness.clamp(0.56, 0.66))
+          .toColor();
+    } else {
+      return hsl
+          .withSaturation(0.95)
+          .withLightness(hsl.lightness.clamp(0.38, 0.46))
+          .toColor();
     }
   }
 
@@ -216,20 +213,19 @@ class ShiftoPalette {
       case ShiftoStyle.neon:
         return ShiftoPalette(
           name: 'Neón',
-          subtitle: 'Tipografía tech, bordes brillantes y colores eléctricos',
+          subtitle: 'Letras y bordes luminosos en el color de cada turno',
           isProOnly: true,
-          forceDark: true,
-          bg: isDark ? const Color(0xFF05070B) : const Color(0xFF0B1020),
-          surface: isDark ? const Color(0xFF0D1220) : const Color(0xFF131B30),
-          ink: const Color(0xFFE8FCFF),
-          muted: const Color(0xFF7894BC),
-          gridLine: isDark ? const Color(0xFF1C2947) : const Color(0xFF273963),
-          navIndicator: const Color(0xFF00F0FF),
-          todayHighlight: const Color(0xFFFF2E93),
+          bg: isDark ? const Color(0xFF06080F) : const Color(0xFFF3F6FB),
+          surface: isDark ? const Color(0xFF0D1220) : const Color(0xFFFFFFFF),
+          ink: isDark ? const Color(0xFFECFAFF) : const Color(0xFF111827),
+          muted: isDark ? const Color(0xFF7C94B8) : const Color(0xFF5A6880),
+          gridLine: isDark ? const Color(0xFF1C2742) : const Color(0xFFD4DEEE),
+          navIndicator: isDark ? const Color(0xFF00F0FF) : const Color(0xFF0066FF),
+          todayHighlight: isDark ? const Color(0xFFFF2E93) : const Color(0xFFE6007A),
           cellVisual: CellVisualMode.neonGlow,
           cellGap: 4,
           cellRadius: 8,
-          borderWidth: 1.3,
+          borderWidth: 1.4,
           cardShadow: false,
           useMonoFont: true,
           uppercaseHeaders: true,

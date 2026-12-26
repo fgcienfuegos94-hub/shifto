@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'dart:ui' show FontFeature;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -5,7 +8,10 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'data/backup_codec.dart';
+import 'data/calendar_importer.dart';
 import 'data/db_helper.dart';
+import 'data/partner_codec.dart';
 import 'data/native_sync.dart';
 import 'l10n/app_strings.dart';
 import 'theme/shifto_theme.dart';
@@ -228,6 +234,9 @@ class _ShiftoHomeState extends State<ShiftoHome> {
   String? _lastPaintedKey;
   bool _workWeek5Days = true;
   int _versionTaps = 0;
+  DateTime? _lastPatternStart;
+  int _lastPatternDays = 0;
+  DayEntryMap? _lastPatternSnapshot;
 
   // Estadísticas y notas en Resumen
   int _summaryScope = 1; // 0 = Mes, 1 = Año, 2 = Rango
@@ -267,12 +276,111 @@ class _ShiftoHomeState extends State<ShiftoHome> {
   }
 
   Future<void> _initData() async {
+    NativeSync.listenIncomingFiles(_handleIncomingFile);
     final prefs = await SharedPreferences.getInstance();
     _partnerName = prefs.getString('partner_name') ?? 'Pareja';
     _partnerMode = widget.isPro && (prefs.getBool('partner_enabled') ?? false);
     await _loadShifts();
     await _loadYear(_focusedMonth.year);
     await _refreshSummaryData();
+    final pending = await NativeSync.consumePendingFile();
+    if (pending != null && mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _handleIncomingFile(pending);
+      });
+    }
+  }
+
+  Future<void> _handleIncomingFile(IncomingFilePayload file) async {
+    final raw = file.content.trim();
+    final p = widget.palette;
+    final st = AppStrings.of(context);
+    if (raw.startsWith(BackupCodec.prefix)) {
+      try {
+        final decoded = BackupCodec.decode(raw);
+        final nEntries = (decoded['entries'] is List) ? (decoded['entries'] as List).length : 0;
+        final nNotes = (decoded['notes'] is List) ? (decoded['notes'] as List).length : 0;
+        if (!mounted) return;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: p.surface,
+            title: Text(st.confirmRestoreTitle, style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
+            content: Text(
+              'Archivo: ${file.name}\nSe sustituirán tus datos actuales por $nEntries días y $nNotes notas.',
+              style: TextStyle(fontSize: 13, color: p.muted),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(st.cancelBtn)),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD96B52), foregroundColor: Colors.white),
+                child: Text(st.restoreBtn),
+              ),
+            ],
+          ),
+        );
+        if (ok != true) return;
+        await DbHelper.instance.restoreFullBackup(decoded);
+        await _loadShifts();
+        await _loadYear(_focusedMonth.year);
+        await _refreshSummaryData();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Copia .shiftobck restaurada correctamente.')),
+        );
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: ${e.toString().replaceFirst("FormatException: ", "")}')),
+        );
+      }
+    } else if (raw.startsWith(PartnerCodec.prefix)) {
+      try {
+        final decoded = PartnerCodec.decode(raw);
+        if (!mounted) return;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: p.surface,
+            title: Text(st.incomingPartnerTitle, style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
+            content: Text(
+              '${decoded.ownerName} (${decoded.entries.length} días)${widget.isPro ? '' : '\nVista previa de Versión Pro.'}',
+              style: TextStyle(fontSize: 13, color: p.muted),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(st.cancelBtn)),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                style: FilledButton.styleFrom(backgroundColor: p.ink, foregroundColor: p.surface),
+                child: Text(st.done),
+              ),
+            ],
+          ),
+        );
+        if (ok != true) return;
+        final isDemoPreview = !widget.isPro;
+        if (widget.isPro) {
+          await DbHelper.instance.replacePartnerEntries(decoded.entries);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('partner_name', decoded.ownerName);
+          await prefs.setBool('partner_enabled', true);
+        }
+        setState(() {
+          _partnerName = decoded.ownerName;
+          _partnerEntries = decoded.entries;
+          _partnerMode = true;
+          _partnerIsPreview = isDemoPreview;
+          _tabIndex = 0;
+        });
+        _syncWidgets();
+      } catch (e) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error: ${e.toString().replaceFirst("FormatException: ", "")}')),
+        );
+      }
+    }
   }
 
   Future<void> _loadShifts() async {
@@ -388,6 +496,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
   void _syncWidgets() {
     NativeSync.push(
       isDark: widget.isDark,
+      isPro: widget.isPro,
       partnerMode: _partnerMode,
       partnerName: _partnerName,
       shifts: _shifts,
@@ -615,7 +724,26 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         partnerAvailable: _partnerMode && _partnerEntries.isNotEmpty,
         partnerName: _partnerName,
         partnerEntries: _partnerEntries,
+        isPro: widget.isPro,
       ),
+    );
+  }
+
+  Future<void> _exportYearIcs() async {
+    final st = AppStrings.of(context);
+    if (!widget.isPro) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(st.proOnlyMsg)));
+      return;
+    }
+    final year = _focusedMonth.year;
+    final ics = CalendarImporter.buildIcs(year: year, shifts: _shifts, entries: _entries);
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/shifto_$year.ics');
+    await file.writeAsString(ics);
+    await Share.shareXFiles(
+      [XFile(file.path)],
+      subject: 'Shifto $year (.ics)',
+      text: 'Calendario de turnos Shifto $year (.ics)',
     );
   }
 
@@ -635,55 +763,6 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         previewPartnerEntries: _partnerEntries,
         palette: widget.palette,
         onJumpToDate: _jumpToDate,
-      ),
-    );
-  }
-
-  Future<void> _openSpainHolidaysDialog() async {
-    final p = widget.palette;
-    final year = _focusedMonth.year;
-    final holidays = DbHelper.spainNationalHolidays(year);
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: p.surface,
-        title: Text('Festivos nacionales $year', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800, color: p.ink)),
-        content: Text(
-          'Se marcarán los ${holidays.length} festivos nacionales de España en $year (incluido Viernes Santo) sin borrar tus turnos ni notas. Puedes marcar o desmarcar festivos locales manualmente desde cualquier día.',
-          style: TextStyle(fontSize: 13, color: p.muted, height: 1.35),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await DbHelper.instance.setHolidaysBatch(holidays, isHoliday: false);
-              await _loadYear(year);
-              await _refreshSummaryData();
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Festivos nacionales de $year desmarcados.')),
-              );
-            },
-            style: TextButton.styleFrom(foregroundColor: const Color(0xFFD96B52)),
-            child: const Text('Quitar'),
-          ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await DbHelper.instance.setHolidaysBatch(holidays, isHoliday: true);
-              await _loadYear(year);
-              await _refreshSummaryData();
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('${holidays.length} festivos nacionales cargados en $year.')),
-              );
-            },
-            style: FilledButton.styleFrom(backgroundColor: p.ink, foregroundColor: p.surface),
-            child: const Text('Cargar'),
-          ),
-        ],
       ),
     );
   }
@@ -828,6 +907,25 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         initialDate: _selectedDay,
         shifts: _shifts,
         palette: widget.palette,
+        canUndo: _lastPatternStart != null && _lastPatternSnapshot != null && _lastPatternDays > 0,
+        onSnapshotCaptured: (start, days, snap) {
+          _lastPatternStart = start;
+          _lastPatternDays = days;
+          _lastPatternSnapshot = snap;
+        },
+        onUndo: () async {
+          if (_lastPatternStart == null || _lastPatternSnapshot == null) return;
+          await DbHelper.instance.restoreShiftSnapshot(
+            startDate: _lastPatternStart!,
+            totalDays: _lastPatternDays,
+            snapshot: _lastPatternSnapshot!,
+          );
+          _lastPatternStart = null;
+          _lastPatternDays = 0;
+          _lastPatternSnapshot = null;
+          await _loadYear(_focusedMonth.year);
+          await _refreshSummaryData();
+        },
         onApplied: () async {
           await _loadYear(_focusedMonth.year);
           await _refreshSummaryData();
@@ -1384,7 +1482,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
     required bool isToday,
     required int noteCount,
   }) {
-    final shiftColor = shift != null ? Color(shift.colorValue) : null;
+    final shiftColor = shift != null ? p.shiftColor(Color(shift.colorValue), isDark: widget.isDark) : null;
     final isHoliday = entry?.isHoliday ?? false;
     final extraHours = entry?.extraHours ?? 0;
     final hasSwap = (entry?.swapDir ?? 0) != 0;
@@ -1405,6 +1503,9 @@ class _ShiftoHomeState extends State<ShiftoHome> {
       bg = shiftColor;
       numColor = ShiftoPalette.contrastText(shiftColor);
       codeColor = numColor;
+    } else if (p.cellVisual == CellVisualMode.neonGlow && shiftColor != null) {
+      bg = shiftColor.withAlpha(widget.isDark ? 34 : 22);
+      codeColor = shiftColor;
     } else if ((p.cellVisual == CellVisualMode.flatGrid || p.cellVisual == CellVisualMode.softCard) && shiftColor != null) {
       bg = shiftColor.withAlpha(widget.isDark ? 72 : 52);
       codeColor = widget.isDark ? shiftColor : p.ink;
@@ -1429,6 +1530,8 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         right: BorderSide(color: p.gridLine, width: 0.7),
         bottom: BorderSide(color: p.gridLine, width: 0.7),
       );
+    } else if (p.cellVisual == CellVisualMode.neonGlow && shiftColor != null) {
+      border = Border.all(color: shiftColor, width: widget.isDark ? 1.65 : 1.5);
     } else if (p.borderWidth > 0) {
       border = Border.all(color: p.gridLine, width: p.borderWidth * 0.65);
     }
@@ -1463,9 +1566,17 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         color: bg,
         borderRadius: p.cellVisual == CellVisualMode.leftStripe ? null : BorderRadius.circular(p.cellRadius),
         border: border,
-        boxShadow: p.cardShadow
-            ? [BoxShadow(color: Colors.black.withAlpha(14), blurRadius: 4, offset: const Offset(0, 1))]
-            : null,
+        boxShadow: p.cellVisual == CellVisualMode.neonGlow && shiftColor != null
+            ? [
+                BoxShadow(
+                  color: shiftColor.withAlpha(widget.isDark ? 145 : 75),
+                  blurRadius: widget.isDark ? 10 : 6,
+                  spreadRadius: widget.isDark ? 0.5 : 0,
+                ),
+              ]
+            : (p.cardShadow
+                ? [BoxShadow(color: Colors.black.withAlpha(14), blurRadius: 4, offset: const Offset(0, 1))]
+                : null),
       ),
       child: Column(
         children: [
@@ -1509,9 +1620,20 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                         : Text(
                             shift.code,
                             style: TextStyle(
-                              fontSize: p.cellVisual == CellVisualMode.fullSolid ? 16 : 14.5,
+                              fontSize: p.cellVisual == CellVisualMode.fullSolid ? 16 : (p.isNeon ? 15.5 : 14.5),
                               fontWeight: FontWeight.w900,
+                              letterSpacing: p.isNeon ? 1.0 : 0,
                               color: codeColor,
+                              shadows: p.isNeon && shiftColor != null
+                                  ? (widget.isDark
+                                      ? [
+                                          Shadow(color: shiftColor, blurRadius: 8),
+                                          Shadow(color: shiftColor.withAlpha(190), blurRadius: 16),
+                                        ]
+                                      : [
+                                          Shadow(color: shiftColor.withAlpha(115), blurRadius: 5),
+                                        ])
+                                  : null,
                             ),
                           )
                   else
@@ -1574,7 +1696,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         children: [
           ..._shifts.map((sh) {
             final selected = _activeBrush == sh.code;
-            final col = Color(sh.colorValue);
+            final col = p.shiftColor(Color(sh.colorValue), isDark: widget.isDark);
             return Padding(
               padding: const EdgeInsets.only(right: 6),
               child: ChoiceChip(
@@ -1653,7 +1775,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                   width: 10,
                   height: 28,
                   decoration: BoxDecoration(
-                    color: shift != null ? Color(shift.colorValue) : p.gridLine,
+                    color: shift != null ? p.shiftColor(Color(shift.colorValue), isDark: widget.isDark) : p.gridLine,
                     borderRadius: BorderRadius.circular(3),
                   ),
                 ),
@@ -1768,7 +1890,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         const SizedBox(height: 6),
         Center(
           child: Text(
-            'Toca cualquier mes para abrirlo en detalle',
+            s.tapMonthHint,
             style: TextStyle(fontSize: 11, color: p.muted, fontWeight: FontWeight.w600),
           ),
         ),
@@ -1786,15 +1908,41 @@ class _ShiftoHomeState extends State<ShiftoHome> {
           const SizedBox(height: 14),
         ],
 
-        const SizedBox(height: 6),
-        Center(
-          child: Text(
-            '${s.annualTotalTitle.toUpperCase()} $year',
-            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 0.9, color: p.ink),
+        const SizedBox(height: 4),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: p.gridLine),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            children: _shifts.map((sh) {
+              final sc = p.shiftColor(Color(sh.colorValue), isDark: widget.isDark);
+              return Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 11,
+                    height: 11,
+                    decoration: BoxDecoration(
+                      color: sc,
+                      borderRadius: BorderRadius.circular(3),
+                      boxShadow: p.isNeon ? [BoxShadow(color: sc.withAlpha(widget.isDark ? 170 : 90), blurRadius: 5)] : null,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '${sh.code} · ${sh.name}',
+                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: p.ink),
+                  ),
+                ],
+              );
+            }).toList(),
           ),
         ),
-        const SizedBox(height: 10),
-        _buildStatsTableCard(_entries, s, p),
       ],
     );
   }
@@ -1865,7 +2013,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                   final isToday = DateUtils.isSameDay(date, now);
                   final isWeekend = c >= 5;
 
-                  final Color? shiftCol = shift != null ? Color(shift.colorValue) : null;
+                  final Color? shiftCol = shift != null ? p.shiftColor(Color(shift.colorValue), isDark: widget.isDark) : null;
                   final Color cellBg = shiftCol != null
                       ? shiftCol.withAlpha(widget.isDark ? 205 : 225)
                       : (isWeekend
@@ -1982,7 +2130,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
       children: [
         Center(
           child: Text(
-            'ESTADÍSTICAS',
+            s.statsTitle,
             style: TextStyle(fontSize: 14, fontWeight: FontWeight.w900, letterSpacing: 1.0, color: p.ink),
           ),
         ),
@@ -2079,7 +2227,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
           ),
 
         const SizedBox(height: 10),
-        _buildStatsTableCard(activeEntries, s, p),
+        _buildStatsTableCard(activeEntries, s, p, showQuota: _summaryScope == 1),
 
         const SizedBox(height: 8),
         Row(
@@ -2102,7 +2250,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         const SizedBox(height: 22),
         Center(
           child: Text(
-            'BALANCE DE CAMBIOS ⇄',
+            s.swapsTitle,
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 0.9, color: p.ink),
           ),
         ),
@@ -2112,7 +2260,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         const SizedBox(height: 22),
         Center(
           child: Text(
-            'NOTAS CERCANAS (30 DÍAS)',
+            s.nearNotesTitle,
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 0.9, color: p.ink),
           ),
         ),
@@ -2146,7 +2294,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         const SizedBox(height: 22),
         Center(
           child: Text(
-            'BUSCAR EN NOTAS',
+            s.searchNotesTitle,
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w900, letterSpacing: 0.9, color: p.ink),
           ),
         ),
@@ -2339,7 +2487,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
     );
   }
 
-  Widget _buildStatsTableCard(DayEntryMap sourceEntries, AppStrings s, ShiftoPalette p) {
+  Widget _buildStatsTableCard(DayEntryMap sourceEntries, AppStrings s, ShiftoPalette p, {bool showQuota = false}) {
     final counts = <String, int>{};
     int workedHolidays = 0;
     int totalHolidays = 0;
@@ -2387,7 +2535,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                 child: Row(
                   children: _shifts
                       .where((sh) => !_excludedGlobalCodes.contains(sh.code) && (counts[sh.code] ?? 0) > 0)
-                      .map((sh) => Expanded(flex: counts[sh.code]!, child: Container(color: Color(sh.colorValue))))
+                      .map((sh) => Expanded(flex: counts[sh.code]!, child: Container(color: p.shiftColor(Color(sh.colorValue), isDark: widget.isDark))))
                       .toList(),
                 ),
               ),
@@ -2417,7 +2565,7 @@ class _ShiftoHomeState extends State<ShiftoHome> {
             final weeks = (days / divisor).toStringAsFixed(1);
             final hours = days * sh.hours;
             final included = !_excludedGlobalCodes.contains(sh.code);
-            final col = Color(sh.colorValue);
+            final col = p.shiftColor(Color(sh.colorValue), isDark: widget.isDark);
             final pillFg = ShiftoPalette.contrastText(col);
 
             return Padding(
@@ -2456,8 +2604,25 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                     flex: 2,
                     child: Column(
                       children: [
-                        Text('$days', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: p.ink, fontFeatures: kTabularNums)),
-                        Text('$weeks ${s.weeksLabel}', style: TextStyle(fontSize: 9.5, color: p.muted, fontFeatures: kTabularNums)),
+                        Text(
+                          (showQuota && sh.annualQuota > 0) ? '$days/${sh.annualQuota}' : '$days',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800, color: p.ink, fontFeatures: kTabularNums),
+                        ),
+                        Text(
+                          (showQuota && sh.annualQuota > 0)
+                              ? ((sh.annualQuota - days) >= 0
+                                  ? s.remainingShort(sh.annualQuota - days)
+                                  : s.exceededShort(days - sh.annualQuota))
+                              : '$weeks ${s.weeksLabel}',
+                          style: TextStyle(
+                            fontSize: 9.5,
+                            fontWeight: (showQuota && sh.annualQuota > 0) ? FontWeight.w700 : FontWeight.w500,
+                            color: (showQuota && sh.annualQuota > 0)
+                                ? ((sh.annualQuota - days) >= 0 ? const Color(0xFF5C8D73) : const Color(0xFFD96B52))
+                                : p.muted,
+                            fontFeatures: kTabularNums,
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -2546,42 +2711,43 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         const SizedBox(height: 14),
         _actionCard(
           icon: Icons.palette_outlined,
-          title: 'Mis turnos y alarmas',
+          title: s.settingsShiftsTitle,
           subtitle: 'Personaliza siglas, colores, horarios y despertador (${_shifts.length} activos)',
           p: p,
           onTap: _openShiftManager,
         ),
         _actionCard(
           icon: Icons.repeat,
-          title: 'Patrones largos / Ciclos',
+          title: s.settingsPatternsTitle,
           subtitle: 'Rellena meses enteros en un toque con tu secuencia de turnos',
           p: p,
           onTap: _openPatternGenerator,
         ),
         _actionCard(
-          icon: Icons.celebration_outlined,
-          title: 'Festivos nacionales ${_focusedMonth.year} (España)',
-          subtitle: 'Marca los 10 festivos oficiales de ${_focusedMonth.year} en un toque (offline)',
-          p: p,
-          onTap: _openSpainHolidaysDialog,
-        ),
-        _actionCard(
           icon: Icons.image_outlined,
-          title: 'Compartir imagen del mes (PNG)',
+          title: s.settingsSharePngTitle,
           subtitle: 'Genera una tarjeta limpia de tu cuadrante sin notas privadas',
           p: p,
           onTap: _openShareMonthSheet,
         ),
         _actionCard(
+          icon: Icons.upload_file_outlined,
+          title: s.settingsExportIcsTitle,
+          subtitle: s.settingsExportIcsSub,
+          p: p,
+          showProTag: true,
+          onTap: _exportYearIcs,
+        ),
+        _actionCard(
           icon: Icons.download_outlined,
-          title: 'Importar desde Google Calendar / Shifter',
+          title: s.settingsImportTitle,
           subtitle: 'Trae tus turnos desde el calendario del móvil o archivo .ics · Incluye guía',
           p: p,
           onTap: _openCalendarImporter,
         ),
         _actionCard(
           icon: Icons.people_outline,
-          title: 'Modo Pareja (Archivo .shifto y QR)',
+          title: s.settingsPartnerTitle,
           subtitle: hasPartner ? 'Activo con $_partnerName · Incluye guía' : 'Enviar gratis · Cargar pareja en Versión Pro · Incluye guía',
           p: p,
           showProTag: true,
@@ -2590,30 +2756,17 @@ class _ShiftoHomeState extends State<ShiftoHome> {
         if (hasPartner)
           _actionCard(
             icon: Icons.event_available_outlined,
-            title: '¿Cuándo libramos juntos?',
+            title: s.settingsSharedFreeTitle,
             subtitle: 'Busca fines de semana y días libres en común con $_partnerName',
             p: p,
             onTap: _openSharedFreeDaysSheet,
           ),
         _actionCard(
           icon: Icons.backup_outlined,
-          title: 'Copia de seguridad local',
-          subtitle: 'Exporta o restaura tus turnos, festivos, cambios y notas (.shiftobackup)',
+          title: s.settingsBackupTitle,
+          subtitle: 'Exporta o restaura tus turnos, festivos, cambios y notas (.shiftobck)',
           p: p,
           onTap: _openBackupSheet,
-        ),
-        _actionCard(
-          icon: Icons.widgets_outlined,
-          title: 'Widgets de inicio (4×1 y 4×4)',
-          subtitle: 'Actualiza los widgets de tu pantalla de inicio ahora',
-          p: p,
-          showProTag: true,
-          onTap: () {
-            _syncWidgets();
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('Widgets 4×1 y 4×4 actualizados.')),
-            );
-          },
         ),
         const SizedBox(height: 10),
         Container(
@@ -2631,8 +2784,8 @@ class _ShiftoHomeState extends State<ShiftoHome> {
               ),
               Divider(height: 1, color: p.gridLine),
               SwitchListTile(
-                title: Text('Número de semana (S01–S53)', style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
-                subtitle: Text('Muestra la columna de semana ISO en el mes', style: TextStyle(fontSize: 12, color: p.muted)),
+                title: Text(s.weekNumbersTitle, style: TextStyle(color: p.ink, fontWeight: FontWeight.w700)),
+                subtitle: Text(s.weekNumbersSub, style: TextStyle(fontSize: 12, color: p.muted)),
                 value: widget.showWeekNumbers,
                 onChanged: widget.onToggleWeekNumbers,
               ),
@@ -2701,12 +2854,12 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                 const SizedBox(height: 4),
                 Text(
                   widget.trialDaysLeft != null
-                      ? 'Shifto v0.5.0 · Pro hasta $kProUntil (luego pasa a Gratis sin perder datos)'
+                      ? 'Shifto v0.6.0 · Pro hasta $kProUntil (luego pasa a Gratis sin perder datos)'
                       : (widget.trialExpired
-                          ? 'Shifto v0.5.0 · Tus turnos y notas siguen intactos en local'
+                          ? 'Shifto v0.6.0 · Tus turnos y notas siguen intactos en local'
                           : (kDevToggle
-                              ? 'Shifto v0.5.0 · 100% Local & Offline (toca 7 veces para alternar)'
-                              : 'Shifto v0.5.0 · 100% Local & Offline')),
+                              ? 'Shifto v0.6.0 · 100% Local & Offline (toca 7 veces para alternar)'
+                              : 'Shifto v0.6.0 · 100% Local & Offline')),
                   style: TextStyle(fontSize: 11, color: p.muted),
                 ),
               ],
@@ -2753,6 +2906,44 @@ class _ShiftoHomeState extends State<ShiftoHome> {
   }
 
   Widget _miniStyleSwatch(ShiftoPalette sample) {
+    if (sample.isNeon) {
+      final c1 = sample.shiftColor(const Color(0xFFE5A93B), isDark: widget.isDark);
+      final c2 = sample.shiftColor(const Color(0xFF4A6FA5), isDark: widget.isDark);
+      return Container(
+        width: 40,
+        height: 40,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: sample.bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: c1, width: 1.4),
+          boxShadow: [BoxShadow(color: c1.withAlpha(widget.isDark ? 120 : 65), blurRadius: 6)],
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: c1.withAlpha(widget.isDark ? 45 : 30),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: c1, width: 1.3),
+                ),
+              ),
+            ),
+            const SizedBox(width: 3),
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: c2.withAlpha(widget.isDark ? 45 : 30),
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: c2, width: 1.3),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return Container(
       width: 40,
       height: 40,
@@ -2937,7 +3128,7 @@ class _DayDetailSheetState extends State<_DayDetailSheet> {
                     width: 12,
                     height: 36,
                     decoration: BoxDecoration(
-                      color: shift != null ? Color(shift.colorValue) : p.gridLine,
+                      color: shift != null ? p.shiftColor(Color(shift.colorValue), isDark: Theme.of(context).brightness == Brightness.dark) : p.gridLine,
                       borderRadius: BorderRadius.circular(4),
                     ),
                   ),
@@ -2997,7 +3188,7 @@ class _DayDetailSheetState extends State<_DayDetailSheet> {
                   children: [
                     ...widget.shifts.map((sh) {
                       final active = _entry.shiftCode == sh.code;
-                      final col = Color(sh.colorValue);
+                      final col = p.shiftColor(Color(sh.colorValue), isDark: Theme.of(context).brightness == Brightness.dark);
                       return Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(

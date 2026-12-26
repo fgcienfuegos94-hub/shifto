@@ -4,7 +4,7 @@
 ![Versión](https://img.shields.io/badge/versión-0.6.0%2B7-E5A93B?style=flat-square)
 ![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?style=flat-square)
 ![Privacidad](https://img.shields.io/badge/100%25%20Offline-Sin%20servidores-5C8D73?style=flat-square)
-![SQLite](https://img.shields.io/badge/SQLite-Esquema%20v4-4A6FA5?style=flat-square)
+![SQLite](https://img.shields.io/badge/SQLite-Esquema%20v5-4A6FA5?style=flat-square)
 
 > **Estado del proyecto:** `v0.6.0+7` · **Archivos Dart:** `11` · **Última actualización:** `2026-12-26`
 <!-- AUTO:END:META -->
@@ -166,6 +166,7 @@ El binario principal para teléfonos modernos queda en:
 ## Historial reciente
 
 <!-- AUTO:START:CHANGELOG -->
+- `7566a40` (2026-12-26) — Shifto v0.6.0 - Nuevo icono, estilo Neon Pro, 6 idiomas, .shiftobck, cupo anual, .ics y tests
 - `132a6be` (2026-12-24) — Docs: Añadir README.md detallado y actualizacion automatica
 - `0e2fbda` (2026-12-24) — Shifto v0.5.0 - Rediseño limpio, tarjeta PNG, festivos/extras, cambios y libres juntos
 - `120fd2c` (2026-12-23) — Shifto v0.3.0 - Calendario, notas, alarmas, importador y modo pareja

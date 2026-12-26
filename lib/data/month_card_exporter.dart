@@ -56,6 +56,7 @@ class MonthCardExporter {
     bool includePartner = false,
     String partnerName = '',
     PartnerEntryMap partnerEntries = const {},
+    bool showWatermark = true,
   }) async {
     const int width = 1080;
     const int height = 1360;
@@ -164,7 +165,7 @@ class MonthCardExporter {
       final partner = includePartner ? partnerEntries[dk] : null;
       if (code != null) usedCounts[code] = (usedCounts[code] ?? 0) + 1;
 
-      final Color? shCol = shift != null ? Color(shift.colorValue) : null;
+      final Color? shCol = shift != null ? palette.shiftColor(Color(shift.colorValue), isDark: isDark) : null;
       Color bg = palette.surface;
       if (shCol != null) {
         bg = palette.cellVisual == CellVisualMode.fullSolid
@@ -187,7 +188,7 @@ class MonthCardExporter {
 
       paint.style = PaintingStyle.stroke;
       paint.strokeWidth = 1.6;
-      paint.color = palette.gridLine;
+      paint.color = (palette.isNeon && shCol != null) ? shCol : palette.gridLine;
       if (radius > 0) {
         canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)), paint);
       } else {
@@ -282,14 +283,15 @@ class MonthCardExporter {
       canvas.drawRRect(RRect.fromRectAndRadius(pillRect, const Radius.circular(10)), paint);
 
       paint.style = PaintingStyle.fill;
-      paint.color = Color(sh.colorValue);
+      paint.color = palette.shiftColor(Color(sh.colorValue), isDark: isDark);
       canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(lx + 10, ly + 11, 20, 22), const Radius.circular(4)), paint);
 
       tp.paint(canvas, Offset(lx + 36, ly + 9));
       lx += pillW + 14;
     }
 
-    // Pie discreto "Hecho con Shifto"
+    if (showWatermark) {
+// Pie discreto "Hecho con Shifto"
     paint.style = PaintingStyle.stroke;
     paint.strokeWidth = 1.5;
     paint.color = palette.gridLine;
@@ -313,6 +315,7 @@ class MonthCardExporter {
       color: palette.muted,
       weight: FontWeight.w700,
     );
+    }
 
     final picture = recorder.endRecording();
     final image = await picture.toImage(width, height);

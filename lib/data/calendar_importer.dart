@@ -163,4 +163,57 @@ class CalendarImporter {
     if (group.dateKeys.length <= 2) return actionNote;
     return actionIgnore;
   }
+
+  static String _escapeIcs(String s) {
+    return s
+        .replaceAll(r'\', r'\\')
+        .replaceAll(';', r'\;')
+        .replaceAll(',', r'\,')
+        .replaceAll('\n', ' ');
+  }
+
+  /// Exporta los turnos del año a formato estándar .ics (nunca incluye notas privadas).
+  static String buildIcs({
+    required int year,
+    required ShiftTypeList shifts,
+    required DayEntryMap entries,
+  }) {
+    final shiftMap = {for (final s in shifts) s.code: s};
+    final keys = entries.keys.where((k) => k.startsWith('$year-') && entries[k]?.shiftCode != null).toList()..sort();
+    final buf = StringBuffer()
+      ..writeln('BEGIN:VCALENDAR')
+      ..writeln('VERSION:2.0')
+      ..writeln('PRODID:-//Shifto//Calendar//EN')
+      ..writeln('CALSCALE:GREGORIAN')
+      ..writeln('X-WR-CALNAME:Shifto $year');
+
+    for (final k in keys) {
+      final code = entries[k]!.shiftCode!;
+      final sh = shiftMap[code];
+      final parts = k.split('-');
+      if (parts.length != 3) continue;
+      final y = int.tryParse(parts[0]);
+      final m = int.tryParse(parts[1]);
+      final d = int.tryParse(parts[2]);
+      if (y == null || m == null || d == null) continue;
+      final start = DateTime(y, m, d);
+      final end = DateTime(y, m, d + 1);
+      String fmtIcs(DateTime dt) =>
+          '${dt.year.toString().padLeft(4, '0')}${dt.month.toString().padLeft(2, '0')}${dt.day.toString().padLeft(2, '0')}';
+
+      final summary = sh != null
+          ? (sh.schedule.isNotEmpty ? '${sh.name} (${sh.schedule})' : sh.name)
+          : code;
+
+      buf
+        ..writeln('BEGIN:VEVENT')
+        ..writeln('UID:shifto-$k-$code@shifto.app')
+        ..writeln('DTSTART;VALUE=DATE:${fmtIcs(start)}')
+        ..writeln('DTEND;VALUE=DATE:${fmtIcs(end)}')
+        ..writeln('SUMMARY:${_escapeIcs(summary)}')
+        ..writeln('END:VEVENT');
+    }
+    buf.writeln('END:VCALENDAR');
+    return buf.toString();
+  }
 }

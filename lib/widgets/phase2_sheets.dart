@@ -3,7 +3,9 @@ import 'package:intl/intl.dart';
 
 import '../data/db_helper.dart';
 import '../data/month_card_exporter.dart';
+import '../l10n/app_strings.dart';
 import '../theme/shifto_theme.dart';
+import 'modals.dart';
 
 // ============================================================================
 // 1. COMPARTIR MES COMO TARJETA PNG LIMPIA (SIN NOTAS PRIVADAS)
@@ -18,6 +20,7 @@ class ShareMonthSheet extends StatefulWidget {
   final bool partnerAvailable;
   final String partnerName;
   final PartnerEntryMap partnerEntries;
+  final bool isPro;
 
   const ShareMonthSheet({
     super.key,
@@ -30,6 +33,7 @@ class ShareMonthSheet extends StatefulWidget {
     required this.partnerAvailable,
     required this.partnerName,
     required this.partnerEntries,
+    required this.isPro,
   });
 
   @override
@@ -38,7 +42,14 @@ class ShareMonthSheet extends StatefulWidget {
 
 class _ShareMonthSheetState extends State<ShareMonthSheet> {
   bool _includePartner = false;
+  bool _hideWatermark = false;
   bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hideWatermark = widget.isPro;
+  }
 
   Future<void> _export() async {
     setState(() => _busy = true);
@@ -55,6 +66,7 @@ class _ShareMonthSheetState extends State<ShareMonthSheet> {
         includePartner: widget.partnerAvailable && _includePartner,
         partnerName: widget.partnerName,
         partnerEntries: widget.partnerEntries,
+        showWatermark: !(widget.isPro && _hideWatermark),
       );
       if (mounted) Navigator.pop(context);
     } finally {
@@ -109,6 +121,30 @@ class _ShareMonthSheetState extends State<ShareMonthSheet> {
               ),
             ),
           ],
+          const SizedBox(height: 10),
+          Container(
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: p.gridLine),
+            ),
+            child: SwitchListTile(
+              dense: true,
+              title: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      AppStrings.of(context).hideWatermarkLabel,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: p.ink),
+                    ),
+                  ),
+                  if (!widget.isPro) buildProTag(),
+                ],
+              ),
+              value: widget.isPro && _hideWatermark,
+              onChanged: widget.isPro ? (v) => setState(() => _hideWatermark = v) : null,
+            ),
+          ),
           const SizedBox(height: 16),
           SizedBox(
             width: double.infinity,

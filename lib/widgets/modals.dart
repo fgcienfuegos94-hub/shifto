@@ -12,6 +12,7 @@ import '../data/calendar_importer.dart';
 import '../data/db_helper.dart';
 import '../data/native_sync.dart';
 import '../data/partner_codec.dart';
+import '../l10n/app_strings.dart';
 import '../theme/shifto_theme.dart';
 
 const List<int> kShiftColorChoices = [
@@ -262,6 +263,7 @@ class _ShiftManagerSheetState extends State<ShiftManagerSheet> {
     final nameCtrl = TextEditingController(text: existing?.name ?? '');
     final schedCtrl = TextEditingController(text: existing?.schedule ?? '08:00 – 16:00');
     final hoursCtrl = TextEditingController(text: (existing?.hours ?? 8).toStringAsFixed(0));
+    final quotaCtrl = TextEditingController(text: (existing != null && existing.annualQuota > 0) ? existing.annualQuota.toString() : '');
     int chosenColor = existing?.colorValue ?? kShiftColorChoices[0];
     TimeOfDay? alarmTime = (existing?.alarmHour != null && existing?.alarmMinute != null)
         ? TimeOfDay(hour: existing!.alarmHour!, minute: existing.alarmMinute!)
@@ -333,6 +335,17 @@ class _ShiftManagerSheetState extends State<ShiftManagerSheet> {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: quotaCtrl,
+                  keyboardType: TextInputType.number,
+                  style: TextStyle(color: p.ink),
+                  decoration: InputDecoration(
+                    labelText: AppStrings.of(context).annualQuotaLabel,
+                    hintText: 'Ej. 22',
+                    labelStyle: TextStyle(color: p.muted),
+                  ),
                 ),
                 const SizedBox(height: 14),
                 Text('Alarma sugerida para este turno', style: TextStyle(fontSize: 12, color: p.muted, fontWeight: FontWeight.w600)),
@@ -407,6 +420,7 @@ class _ShiftManagerSheetState extends State<ShiftManagerSheet> {
                     sortOrder: existing?.sortOrder ?? _list.length,
                     alarmHour: alarmTime?.hour,
                     alarmMinute: alarmTime?.minute,
+                    annualQuota: int.tryParse(quotaCtrl.text.trim()) ?? 0,
                   ),
                   previousCode: existing?.code,
                 );
@@ -454,6 +468,7 @@ class _ShiftManagerSheetState extends State<ShiftManagerSheet> {
               itemBuilder: (_, i) {
                 final sh = _list[i];
                 final alarmInfo = sh.alarmLabel != null ? ' · Alarma ${sh.alarmLabel}' : '';
+                final quotaInfo = sh.annualQuota > 0 ? ' · ${sh.annualQuota}d/año' : '';
                 return Container(
                   margin: const EdgeInsets.only(bottom: 8),
                   decoration: BoxDecoration(
@@ -479,7 +494,7 @@ class _ShiftManagerSheetState extends State<ShiftManagerSheet> {
                       ),
                     ),
                     title: Text(sh.name, style: TextStyle(fontWeight: FontWeight.w700, color: p.ink)),
-                    subtitle: Text('${sh.schedule} · ${sh.hours.toStringAsFixed(0)}h$alarmInfo',
+                    subtitle: Text('${sh.schedule} · ${sh.hours.toStringAsFixed(0)}h$quotaInfo$alarmInfo',
                         style: TextStyle(fontSize: 12, color: p.muted)),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -517,6 +532,9 @@ class PatternGeneratorSheet extends StatefulWidget {
   final ShiftTypeList shifts;
   final ShiftoPalette palette;
   final VoidCallback onApplied;
+  final bool canUndo;
+  final Future<void> Function()? onUndo;
+  final void Function(DateTime start, int days, DayEntryMap snapshot)? onSnapshotCaptured;
 
   const PatternGeneratorSheet({
     super.key,
@@ -524,6 +542,9 @@ class PatternGeneratorSheet extends StatefulWidget {
     required this.shifts,
     required this.palette,
     required this.onApplied,
+    this.canUndo = false,
+    this.onUndo,
+    this.onSnapshotCaptured,
   });
 
   @override
@@ -559,13 +580,53 @@ class _PatternGeneratorSheetState extends State<PatternGeneratorSheet> {
     if (picked != null) setState(() => _startDate = picked);
   }
 
+  String _fmtKey(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  Future<void> _captureSnapshot() async {
+    final end = DateTime(_startDate.year, _startDate.month, _startDate.day + _durationDays - 1);
+    final snap = await DbHelper.instance.getEntriesInRange(_fmtKey(_startDate), _fmtKey(end));
+    widget.onSnapshotCaptured?.call(_startDate, _durationDays, snap);
+  }
+
   Future<void> _apply() async {
     if (_sequence.isEmpty) return;
+    await _captureSnapshot();
     await DbHelper.instance.applyPatternBatch(
       startDate: _startDate,
       pattern: _sequence,
       totalDays: _durationDays,
     );
+    HapticFeedback.mediumImpact();
+    widget.onApplied();
+    if (mounted) Navigator.pop(context);
+  }
+
+  Future<void> _clearRange() async {
+    final p = widget.palette;
+    final st = AppStrings.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text(st.clearRangeBtn, style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
+        content: Text(
+          'Se borrarán los turnos durante $_durationDays días desde ${_startDate.day}/${_startDate.month}/${_startDate.year}. Tus notas y festivos se conservan.',
+          style: TextStyle(fontSize: 13, color: p.muted),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(st.cancelBtn)),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD96B52), foregroundColor: Colors.white),
+            child: Text(st.clearRangeBtn),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    await _captureSnapshot();
+    await DbHelper.instance.clearShiftsInRange(startDate: _startDate, totalDays: _durationDays);
     HapticFeedback.mediumImpact();
     widget.onApplied();
     if (mounted) Navigator.pop(context);
@@ -717,6 +778,33 @@ class _PatternGeneratorSheetState extends State<PatternGeneratorSheet> {
                 ),
                 child: Text('Aplicar patrón ($_durationDays días)'),
               ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _clearRange,
+                    icon: const Icon(Icons.cleaning_services_outlined, size: 16, color: Color(0xFFD96B52)),
+                    label: Text(AppStrings.of(context).clearRangeBtn, style: const TextStyle(fontSize: 12, color: Color(0xFFD96B52))),
+                    style: OutlinedButton.styleFrom(side: const BorderSide(color: Color(0xFFD96B52))),
+                  ),
+                ),
+                if (widget.canUndo && widget.onUndo != null) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        await widget.onUndo!();
+                        if (context.mounted) Navigator.pop(context);
+                      },
+                      icon: Icon(Icons.undo, size: 16, color: p.ink),
+                      label: Text(AppStrings.of(context).undoLastPattern, style: TextStyle(fontSize: 12, color: p.ink)),
+                      style: OutlinedButton.styleFrom(side: BorderSide(color: p.gridLine)),
+                    ),
+                  ),
+                ],
+              ],
             ),
           ],
         ),
@@ -1567,7 +1655,7 @@ class _BackupSheetState extends State<BackupSheet> {
       final now = DateTime.now();
       final stamp = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}';
       final dir = await getTemporaryDirectory();
-      final file = File('${dir.path}/shifto_backup_$stamp.shiftobackup');
+      final file = File('${dir.path}/shifto_$stamp.shiftobck');
       await file.writeAsString(encoded);
       await Share.shareXFiles(
         [XFile(file.path)],
@@ -1592,6 +1680,31 @@ class _BackupSheetState extends State<BackupSheet> {
       if (file.path == null) return;
       final content = await File(file.path!).readAsString();
       final decoded = BackupCodec.decode(content);
+      final nEntries = (decoded['entries'] is List) ? (decoded['entries'] as List).length : 0;
+      final nNotes = (decoded['notes'] is List) ? (decoded['notes'] as List).length : 0;
+      if (!mounted) return;
+      final p = widget.palette;
+      final st = AppStrings.of(context);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Text(st.confirmRestoreTitle, style: TextStyle(color: p.ink, fontWeight: FontWeight.w800)),
+          content: Text(
+            'Se sustituirán tus datos actuales por los de esta copia ($nEntries días registrados y $nNotes notas).',
+            style: TextStyle(fontSize: 13, color: p.muted),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(st.cancelBtn)),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFD96B52), foregroundColor: Colors.white),
+              child: Text(st.restoreBtn),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
       await DbHelper.instance.restoreFullBackup(decoded);
       widget.onRestored();
       if (mounted) Navigator.pop(context);
@@ -1618,7 +1731,7 @@ class _BackupSheetState extends State<BackupSheet> {
           Text('Copia de seguridad local', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: p.ink)),
           const SizedBox(height: 6),
           Text(
-            'Guarda tus turnos personalizados, todo tu calendario y todas tus notas en un archivo .shiftobackup verificado.',
+            'Guarda tus turnos personalizados, todo tu calendario y todas tus notas en un archivo .shiftobck verificado.',
             style: TextStyle(fontSize: 12, color: p.muted),
           ),
           const SizedBox(height: 16),
@@ -1627,7 +1740,7 @@ class _BackupSheetState extends State<BackupSheet> {
             child: FilledButton.icon(
               onPressed: _exportBackup,
               icon: const Icon(Icons.save_alt),
-              label: const Text('Exportar copia completa (.shiftobackup)'),
+              label: const Text('Exportar copia completa (.shiftobck)'),
               style: FilledButton.styleFrom(
                 backgroundColor: p.ink,
                 foregroundColor: p.surface,
@@ -1641,7 +1754,7 @@ class _BackupSheetState extends State<BackupSheet> {
             child: OutlinedButton.icon(
               onPressed: _importBackup,
               icon: Icon(Icons.restore, color: p.ink),
-              label: Text('Restaurar desde archivo .shiftobackup', style: TextStyle(color: p.ink)),
+              label: Text('Restaurar desde archivo .shiftobck', style: TextStyle(color: p.ink)),
               style: OutlinedButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 side: BorderSide(color: p.gridLine),
