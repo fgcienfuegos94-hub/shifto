@@ -1,12 +1,12 @@
 # Shifto
 
 <!-- AUTO:START:META -->
-![Versión](https://img.shields.io/badge/versión-0.6.0%2B7-E5A93B?style=flat-square)
+![Versión](https://img.shields.io/badge/versión-1.0.0%2B8-E5A93B?style=flat-square)
 ![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?style=flat-square)
 ![Privacidad](https://img.shields.io/badge/100%25%20Offline-Sin%20servidores-5C8D73?style=flat-square)
 ![SQLite](https://img.shields.io/badge/SQLite-Esquema%20v5-4A6FA5?style=flat-square)
 
-> **Estado del proyecto:** `v0.6.0+7` · **Archivos Dart:** `11` · **Última actualización:** `2026-12-26`
+> **Estado del proyecto:** `v1.0.0+8` · **Archivos Dart:** `14` · **Última actualización:** `2026-12-26`
 <!-- AUTO:END:META -->
 
 **Shifto** es una aplicación móvil de calendario de turnos diseñada para trabajadores a turnos rotativos, sanitarios, industria, seguridad y parejas que necesitan cuadrar su vida sin lidiar con interfaces recargadas, anuncios ni cuentas en la nube.
@@ -80,6 +80,7 @@ lib/
 ├── main.dart  # Entrada principal, estado global, navegacion y pantallas (Mes, Año, Resumen, Ajustes)
 ├── data/
 │   ├── backup_codec.dart  # Codificador/decodificador .shiftobackup con zlib y checksum FNV-1a
+│   ├── billing_service.dart  # Google Play Billing (compra unica Pro, restauracion y cache offline)
 │   ├── calendar_importer.dart  # Parser RFC 5545 para archivos .ics y agrupacion inteligente de eventos
 │   ├── db_helper.dart  # Base de datos SQLite local, migraciones, festivos offline y copias de seguridad
 │   ├── month_card_exporter.dart  # Renderizador Canvas en PNG (1080x1360) para compartir el mes limpio
@@ -91,7 +92,9 @@ lib/
 │   └── shifto_theme.dart  # Sistema de 6 estilos visuales en modo claro y oscuro
 └── widgets/
     ├── modals.dart  # Modales de turnos, patrones, Modo Pareja, QR, importador, guias y backup
-    └── phase2_sheets.dart  # Modales de tarjeta PNG, buscador de libres juntos, cambios y horas extra
+    ├── onboarding_screen.dart  # Bienvenida inicial de 3 pantallas en 6 idiomas
+    ├── phase2_sheets.dart  # Modales de tarjeta PNG, buscador de libres juntos, cambios y horas extra
+    └── pro_paywall_sheet.dart  # Modal de desbloqueo Shifto Pro y restauracion de compra
 ```
 <!-- AUTO:END:TREE -->
 
@@ -166,6 +169,7 @@ El binario principal para teléfonos modernos queda en:
 ## Historial reciente
 
 <!-- AUTO:START:CHANGELOG -->
+- `2648003` (2026-12-26) — Shifto v0.6.0 - Neon con brillo por turno, sin festivos ES, sin widgets manuales y SQLite v5
 - `7566a40` (2026-12-26) — Shifto v0.6.0 - Nuevo icono, estilo Neon Pro, 6 idiomas, .shiftobck, cupo anual, .ics y tests
 - `132a6be` (2026-12-24) — Docs: Añadir README.md detallado y actualizacion automatica
 - `0e2fbda` (2026-12-24) — Shifto v0.5.0 - Rediseño limpio, tarjeta PNG, festivos/extras, cambios y libres juntos

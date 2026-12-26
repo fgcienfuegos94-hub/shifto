@@ -24,6 +24,9 @@ FILE_DESCRIPTIONS = {
     "l10n/app_strings.dart": "Cadenas localizadas (ES, EN, FR, DE, IT, PT)",
     "theme/shifto_theme.dart": "Sistema de 6 estilos visuales en modo claro y oscuro",
     "widgets/modals.dart": "Modales de turnos, patrones, Modo Pareja, QR, importador, guias y backup",
+    "data/billing_service.dart": "Google Play Billing (compra unica Pro, restauracion y cache offline)",
+    "widgets/onboarding_screen.dart": "Bienvenida inicial de 3 pantallas en 6 idiomas",
+    "widgets/pro_paywall_sheet.dart": "Modal de desbloqueo Shifto Pro y restauracion de compra",
     "widgets/phase2_sheets.dart": "Modales de tarjeta PNG, buscador de libres juntos, cambios y horas extra",
 }
 

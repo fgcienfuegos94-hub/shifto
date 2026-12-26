@@ -1,3 +1,5 @@
+import 'package:shifto/data/billing_service.dart';
+import 'package:shifto/widgets/onboarding_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shifto/data/backup_codec.dart';
@@ -89,6 +91,11 @@ void main() {
         expect(s.weekdaysShort.length, 7);
         expect(s.settingsBackupTitle.contains('.shiftobck'), isTrue);
       }
+    });
+
+    test('Fase 3: ID de producto Google Play Billing y acciones de Onboarding', () {
+      expect(BillingService.proProductId, 'shifto_pro_unlock');
+      expect(OnboardingAction.values.length, 3);
     });
   });
 }

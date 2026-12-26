@@ -17,12 +17,16 @@ import 'l10n/app_strings.dart';
 import 'theme/shifto_theme.dart';
 import 'widgets/modals.dart';
 import 'widgets/phase2_sheets.dart';
+import 'data/billing_service.dart';
+import 'widgets/onboarding_screen.dart';
+import 'widgets/pro_paywall_sheet.dart';
 
 const bool kBetaPro = bool.fromEnvironment('BETA_PRO', defaultValue: false);
 const String kProUntil = String.fromEnvironment('PRO_UNTIL', defaultValue: '');
 const bool kDevToggle = bool.fromEnvironment('DEV_TOGGLE', defaultValue: false);
 
 const List<FontFeature> kTabularNums = [FontFeature.tabularFigures()];
+final ValueNotifier<OnboardingAction?> kOnboardingTrigger = ValueNotifier<OnboardingAction?>(null);
 
 DateTime? _parseProUntilDate() {
   if (kProUntil.isEmpty) return null;
@@ -52,6 +56,8 @@ class ShiftoApp extends StatefulWidget {
 class _ShiftoAppState extends State<ShiftoApp> {
   bool _isDark = false;
   bool _showWeekNumbers = false;
+  bool _prefsLoaded = false;
+  bool _onboardingDone = true;
   late bool _isPro;
   int? _trialDaysLeft;
   bool _trialExpired = false;
@@ -61,11 +67,39 @@ class _ShiftoAppState extends State<ShiftoApp> {
   void initState() {
     super.initState();
     _evaluateProSync(DateTime.now().millisecondsSinceEpoch);
+    BillingService.instance.addListener(_onBillingChanged);
     _loadPrefs();
   }
 
+  @override
+  void dispose() {
+    BillingService.instance.removeListener(_onBillingChanged);
+    super.dispose();
+  }
+
+  void _onBillingChanged() {
+    if (!mounted) return;
+    if (BillingService.instance.isPurchased && !_isPro) {
+      setState(() {
+        _isPro = true;
+        _trialDaysLeft = null;
+        _trialExpired = false;
+      });
+    }
+  }
+
+  Future<void> _completeOnboarding(OnboardingAction action) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('onboarding_done_v1', true);
+    if (action != OnboardingAction.startBlank) {
+      kOnboardingTrigger.value = action;
+    }
+    if (!mounted) return;
+    setState(() => _onboardingDone = true);
+  }
+
   void _evaluateProSync(int effectiveNowMs) {
-    if (kBetaPro) {
+    if (kBetaPro || BillingService.instance.isPurchased) {
       _isPro = true;
       _trialDaysLeft = null;
       _trialExpired = false;
@@ -91,6 +125,7 @@ class _ShiftoAppState extends State<ShiftoApp> {
   }
 
   Future<void> _loadPrefs() async {
+    await BillingService.instance.init();
     final prefs = await SharedPreferences.getInstance();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final prevMax = prefs.getInt('max_seen_ms') ?? 0;
@@ -101,6 +136,8 @@ class _ShiftoAppState extends State<ShiftoApp> {
     if (!mounted) return;
     setState(() {
       _evaluateProSync(effectiveNowMs);
+      _onboardingDone = prefs.getBool('onboarding_done_v1') ?? false;
+      _prefsLoaded = true;
       _isDark = prefs.getBool('is_dark') ?? false;
       _showWeekNumbers = prefs.getBool('show_week_numbers') ?? false;
       final savedStyle = prefs.getInt('style_idx') ?? 0;
@@ -163,7 +200,14 @@ class _ShiftoAppState extends State<ShiftoApp> {
           brightness: _isDark ? Brightness.dark : Brightness.light,
         ),
       ),
-      home: ShiftoHome(
+      home: !_prefsLoaded
+          ? Scaffold(backgroundColor: palette.bg)
+          : (!_onboardingDone
+              ? OnboardingScreen(
+                  palette: palette,
+                  onComplete: _completeOnboarding,
+                )
+              : ShiftoHome(
         isDark: _isDark,
         showWeekNumbers: _showWeekNumbers,
         isPro: _isPro,
@@ -175,7 +219,7 @@ class _ShiftoAppState extends State<ShiftoApp> {
         onToggleWeekNumbers: _setShowWeekNumbers,
         onSelectStyle: _setStyle,
         onToggleProTest: () => setState(() => _isPro = !_isPro),
-      ),
+      )),
     );
   }
 }
@@ -283,6 +327,18 @@ class _ShiftoHomeState extends State<ShiftoHome> {
     await _loadShifts();
     await _loadYear(_focusedMonth.year);
     await _refreshSummaryData();
+    final obAction = kOnboardingTrigger.value;
+    if (obAction != null && mounted) {
+      kOnboardingTrigger.value = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (obAction == OnboardingAction.openPattern) {
+          _openPatternGenerator();
+        } else if (obAction == OnboardingAction.importCalendar) {
+          _openCalendarImporter();
+        }
+      });
+    }
     final pending = await NativeSync.consumePendingFile();
     if (pending != null && mounted) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -729,10 +785,18 @@ class _ShiftoHomeState extends State<ShiftoHome> {
     );
   }
 
+  Future<void> _openProPaywall() async {
+    await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => ProPaywallSheet(palette: widget.palette),
+    );
+  }
+
   Future<void> _exportYearIcs() async {
-    final st = AppStrings.of(context);
     if (!widget.isPro) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(st.proOnlyMsg)));
+      await _openProPaywall();
       return;
     }
     final year = _focusedMonth.year;
@@ -2709,6 +2773,31 @@ class _ShiftoHomeState extends State<ShiftoHome> {
       children: [
         Text(s.tabSettings, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, color: p.ink)),
         const SizedBox(height: 14),
+        if (!widget.isPro)
+          ListenableBuilder(
+            listenable: BillingService.instance,
+            builder: (context, _) => Container(
+              margin: const EdgeInsets.only(bottom: 10),
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE5A93B), width: 1.4),
+              ),
+              child: ListTile(
+                leading: const Icon(Icons.workspace_premium, color: Color(0xFFE5A93B)),
+                title: Text(
+                  'Shifto Pro · ${BillingService.instance.priceLabel}',
+                  style: TextStyle(fontWeight: FontWeight.w900, color: p.ink),
+                ),
+                subtitle: Text(
+                  s.proOnlyMsg,
+                  style: TextStyle(fontSize: 12, color: p.muted),
+                ),
+                trailing: const Icon(Icons.chevron_right, color: Color(0xFFE5A93B)),
+                onTap: _openProPaywall,
+              ),
+            ),
+          ),
         _actionCard(
           icon: Icons.palette_outlined,
           title: s.settingsShiftsTitle,
@@ -2854,12 +2943,12 @@ class _ShiftoHomeState extends State<ShiftoHome> {
                 const SizedBox(height: 4),
                 Text(
                   widget.trialDaysLeft != null
-                      ? 'Shifto v0.6.0 · Pro hasta $kProUntil (luego pasa a Gratis sin perder datos)'
+                      ? 'Shifto v1.0.0 · Pro hasta $kProUntil (luego pasa a Gratis sin perder datos)'
                       : (widget.trialExpired
-                          ? 'Shifto v0.6.0 · Tus turnos y notas siguen intactos en local'
+                          ? 'Shifto v1.0.0 · Tus turnos y notas siguen intactos en local'
                           : (kDevToggle
-                              ? 'Shifto v0.6.0 · 100% Local & Offline (toca 7 veces para alternar)'
-                              : 'Shifto v0.6.0 · 100% Local & Offline')),
+                              ? 'Shifto v1.0.0 · 100% Local & Offline (toca 7 veces para alternar)'
+                              : 'Shifto v1.0.0 · 100% Local & Offline')),
                   style: TextStyle(fontSize: 11, color: p.muted),
                 ),
               ],
